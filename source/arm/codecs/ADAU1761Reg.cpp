@@ -27,7 +27,7 @@ if (ADAU17xx::regwrite(bus, codec_addr, _A, _D, _O)!= XST_SUCCESS) {            
     return XST_FAILURE;                                                         \
 }
 
-namespace ADAU1761 {
+namespace Syfala::ARM::Audio::Codecs::ADAU1761 {
 int initialize(int bus, unsigned long codec_addr) {
 	REGWRITE(R0_CLOCK_CONTROL_ADDR, R0_CLOCK_CONTROL_VALUE, 0)
 //	REGWRITE(R1_PLL_CONTROL_ADDR, R1_PLL_CONTROL_VALUE, 0)

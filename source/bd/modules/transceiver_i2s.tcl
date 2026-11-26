@@ -160,6 +160,12 @@ switch $::rt::board {
 PYNQ {
     connect "ports" internal_codec_sd_tx "pins" i2s_transceiver_0/sd_ch0_ch1_tx
     connect "ports" internal_codec_sd_rx "pins" i2s_transceiver_0/sd_ch0_ch1_rx
+
+    # ADAU1761 I2C address pins: both high = address 0x3B (matches ADAU17xx.hpp)
+    add_port "adr0" O
+    add_port "adr1" O
+    connect "ports" adr0 "pins" vdd33/dout
+    connect "ports" adr1 "pins" vdd33/dout
 }
 }
 

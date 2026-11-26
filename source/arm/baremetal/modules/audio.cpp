@@ -68,7 +68,7 @@ void Audio::initialize() {
     initialize_device(IIC_DEVICE_ID_1);
 #endif
     // Initialize on-board codecs
-#if SYFALA_BOARD_GENESYS
+#if SYFALA_BOARD_GENESYS || SYFALA_BOARD_PYNQ
     info("[Internal codec] Initialize ADAU1761 on I2C %d at address 0X%02x",IIC_ADAU1761_BUS,IIC_ADAU1761_SLAVE_ADDR_0);
     status = Codecs::ADAU1761::initialize(IIC_ADAU1761_BUS, IIC_ADAU1761_SLAVE_ADDR_0);
 #elif SYFALA_BOARD_ZYBO
