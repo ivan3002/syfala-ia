@@ -135,7 +135,7 @@
 
 //[HEADPHONE OUTPUT] Left output: 0dB, headĥone mode (syfala: 0x97 to 0xE7)
 #define	R29_PLAYBACK_HEADPHONE_LEFT_VOLUME_CONTROL_ADDR         0x4023
-#define	R29_PLAYBACK_HEADPHONE_LEFT_VOLUME_CONTROL_VALUE        0b11100110
+#define	R29_PLAYBACK_HEADPHONE_LEFT_VOLUME_CONTROL_VALUE        0b11100111 // bit0 = HPEN (headphone output enable)
 
 //[HEADPHONE OUTPUT] Right output: 0dB, headĥone mode (syfala: 0x97 to 0xE7)
 #define	R30_PLAYBACK_HEADPHONE_RIGHT_VOLUME_CONTROL_ADDR        0x4024

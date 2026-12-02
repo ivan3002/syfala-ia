@@ -4,9 +4,11 @@ Goal: add the **TUL PYNQ-Z2** (Zynq-7020, `xc7z020clg400-1`, on-board **ADAU1761
 `BOARD=PYNQ` target in Syfala. Most of the work reuses the **Zybo Z7 (Z10/Z20)** path, because the
 board uses the same Zynq-7000 / Cortex-A9 processing system.
 
-Current status (2026-11-26): the bitstream builds, `boot.bin` boots from SD, and **the ADAU1761
-now initialises over I2C**. Whether audio actually comes out of the headphone jack is **not yet
-verified** (see [Open issues](#open-issues--next-steps)).
+Current status (2026-12-02): the bitstream builds, `boot.bin` boots from SD, the ADAU1761
+initialises over I2C, the I2S clocks run steadily (**with an Ethernet cable plugged into a live
+network**, see commit 6), and the codec's data/headphone/switch issues are fixed. **The headphone
+jack is still silent.** Next step: read back the codec registers (see
+[Open issues](#open-issues--next-steps)).
 
 ---
 
@@ -47,7 +49,7 @@ This is harmless (the last value wins), but it could be cleaned up.
 
 ---
 
-### 5. (next commit, 2026-11-26): codec initialises on PYNQ
+### 5. `c90f92c` (2026-11-26): "board now boots, audio codec successfully initialised but still no sound"
 
 | File | Change | Why |
 |---|---|---|
@@ -69,6 +71,10 @@ Result: UART log on the board (booted from SD):
 
 This is a real success. `ADAU1761Reg.cpp` checks every register write (`REGWRITE` returns
 `XST_FAILURE` on the first I2C error), so every write was acknowledged by the codec at 0x3B.
+(An acknowledged write doesn't prove the codec *applied* it, though. See open issue 1.)
+
+The `device: 3359556` number is not real data. It comes from a `println` bug, described under
+"Findings" in commit 6.
 
 The register values (shared with Genesys) look consistent with the PYNQ clocking:
 - `R0 = 0x03`: core clock on, MCLK input = 512 × fs, PLL bypassed. With MCLK = 24.576 MHz from
@@ -77,6 +83,50 @@ The register values (shared with Genesys) look consistent with the PYNQ clocking
 - `R16 = 0x00`: 64 BCLK per frame, which matches the I2S transceiver.
 
 The `linux/audio.cpp` path has **not** been updated for PYNQ (bare-metal only for now).
+
+---
+
+### 6. (this commit, 2026-12-02): data pins, headphone enable, floating switches
+
+| File | Change | Why |
+|---|---|---|
+| `source/constraints/pynq-z2.xdc` | **Swapped the I2S data pins:** `internal_codec_sd_tx` F17 → **G18**, `internal_codec_sd_rx` G18 → **F17** | Checked against the PYNQ-Z2 board file (`board.xml`): G18 = `sdada_out` (dir `out`, FPGA → codec DAC) and F17 = `sdata_in` (dir `in`, codec ADC → FPGA). Before the swap, the FPGA drove its audio onto the codec's output pin, and the DAC input was wired to an FPGA input. Confirmed in the bitstream's `main_wrapper_io_placed.rpt`. |
+| `include/syfala/arm/codecs/ADAU1761Reg.h` | `R29` (left headphone volume) `0b11100110` → **`0b11100111`** | Bit 0 of R29 is **HPEN** (headphone output enable), which covers both channels. `0xE6` left it off, although the comment next to it says `0xE7` was intended. PYNQ's own ADAU1761 driver uses `0xE7`. On PYNQ-Z2 the HP jack is the only output (the line outputs aren't wired to a jack). |
+| `source/constraints/pynq-z2.xdc` | Added `PULLDOWN true` to `switches[2]` (Y18) and `switches[3]` (Y19) | PYNQ-Z2 has 2 slide switches; Syfala reads 4. SW2/SW3 were on unconnected header pins and floated (LD2/LD3 flickered). **SW3 = 1 puts the ARM into "hardware" control mode**, reading controls over SPI from a PCB1 controller board that doesn't exist. SW2 selects the audio-input mux. With the pull-downs, both read 0: software (UART) control and the on-board codec input. Confirmed in the IO report (`PULLDOWN`) and on the board (LD2/LD3 dark). |
+
+#### Findings (no code change in this repo)
+
+- **Faust 2.89.5 crashes in Syfala's `-mem3` mode** on any DSP with a UI control
+  (`ASSERT : TypingVisitor : variable 'fControl' has Typed::kNoType`). Its `-mem3` output also
+  calls `faust_wrap_sub/add/mul` without defining them. Both were patched locally in `~/faust`
+  (`compiler/generator/code_container.cpp`, `compiler/generator/c/c_code_container.cpp`) and
+  built to `~/faust/build/bin/faust`. Use it with
+  `FAUST=$HOME/faust/build/bin/faust syfala ...`. A stock Faust install will bring the crash back.
+- **A failed Faust run leaves a half-written `build/syfala_ip/syfala_ip.cpp`.** `make` then treats
+  it as up to date, and Vitis HLS fails with "unterminated conditional directive". Delete the
+  file after any Faust failure.
+- **The 125 MHz `board_clk` (H16) is unstable without an Ethernet link.** On PYNQ-Z2 this clock
+  comes from the Ethernet PHY. With no cable, `clk_wiz_sys_clk` loses lock and `rst_global`
+  resets the whole PL while the ARM keeps running. Symptoms: LD4 flickers then goes dark, DONE
+  stays on, LRCLK (PmodA JA7) drops out, and the UART log stops after "Application ready" with
+  no reboot. **With a cable to a live router or PC, it's stable.** A permanent fix is to clock
+  `clk_wiz_sys_clk` from the PS's `FCLK_CLK0` instead of H16 (not done yet).
+- **Timing is not met: WNS −7.055 ns, 48 endpoints**, all on `sys_clk → clk_I2S`. These are the
+  2 × 24-bit audio samples handed from the Faust IP to the I2S transceiver. No Syfala board XDC
+  has a CDC exception for this crossing, so it's most likely the same on Zybo. It's a data-path
+  CDC and can't cause the PL resets above. It's left as is for now.
+- **`println` in `include/syfala/utilities.hpp` is broken:** it passes a `va_list` to
+  `xil_printf` as a regular argument. Every `%d` prints the same junk number (`3936788`,
+  `3359556`, ...) and `%s` prints garbage (`'U'`). Fix: use `xil_vprintf`.
+- **LD4 colours are reversed** compared with Zybo (the XDC maps `rgb_led[0..2]` = R/G/B pins in
+  the opposite order). On PYNQ: green = OK, **cyan** = warning (mute/bypass), **blue** = error,
+  **red** = waiting. Cosmetic: swap `rgb_led[0]` and `rgb_led[2]` to fix it.
+- **Switches:** SW0 up = mute and SW1 up = bypass (silence for a DSP without inputs). Both must be
+  **down** for output. **PROG** clears the PL (everything stops); **SRST** reboots and reloads
+  from SD.
+- **PmodA probe points** (I2S clocks mirrored as `external_codec_*`): JA7 = LRCLK (U18, 48 kHz),
+  JA9 = BCLK (W18), JA10 = MCLK (W19, ~24.6 MHz). Do **not** jumper Pmod pins by hand: pin 6 is
+  3.3 V, next to GND on pin 5. An accidental short made the board reset.
 
 ---
 
@@ -101,29 +151,32 @@ Rebuild `boot.bin` after every bitstream or app change.
 
 ## Open issues / next steps
 
-1. **Audio output not yet verified.** The DSP used so far is `delay-hls.cpp`, a delay effect,
-   so with nothing on LINE IN, silence is the expected output. Next test: build
-   `examples/faust/440volume.dsp` (a 440 Hz tone at 48 kHz, no input needed) and listen on the
-   **HP+MIC** jack. Don't use `simple-sinewave.dsp`: it hard-codes `SR = 1250000`, so its pitch
-   is wrong at 48 kHz.
-2. **Suspected swapped I2S data pins in `pynq-z2.xdc`.** Currently `F17 (au_dout) → internal_codec_sd_tx`
-   and `G18 (au_din) → internal_codec_sd_rx`. The schematic net names appear to be from the codec's
-   side: `au_dout` = codec ADC output, `au_din` = codec DAC input. Genesys follows that convention
-   (`sd_tx` → `aud_dac_sdata`), and PYNQ's own base overlay reportedly drives G18 as FPGA → codec.
-   If so, the FPGA is currently driving the codec's output pin and the codec's DAC input is left
-   floating, which would give silence. Proposed fix: `G18 → sd_tx`, `F17 → sd_rx`.
-   **Check this against the PYNQ-Z2 schematic before changing it.**
-3. **The board booted twice in one log** without a deliberate reset. Check whether it keeps
-   restarting, which would point to a crash, watchdog or power issue.
-4. If audio is still silent after 1 and 2: review the headphone output bits in R29/R30
-   (`HPEN` / `HPMODE`), which were copied from the Genesys config.
-5. Cosmetic issues:
+1. **Still silent on the HP jack** with `examples/faust/440volume.dsp` (a 440 Hz tone, no input
+   needed), even with the clocks stable, SW0/SW1 down and the commit 6 fixes in. Remaining
+   suspects:
+   - **The codec registers may not actually be applied.** Syfala holds the I2S clock wizard (and
+     so MCLK) in reset until the ARM sets `arm_ok`, and `Audio::initialize()` runs *before*
+     that. The ADAU1761 only applies most registers while its core clock (MCLK) is running, but
+     it still ACKs on I2C. Next step: fix `println`, read back the key ADAU1761 registers before
+     and after `arm_ok`, and re-run the codec init after `arm_ok`.
+   - **The volume control reaching the FPGA could be 0.** Print the value sent
+     (`0x3F800000` = 1.0).
+   - **The FPGA may be outputting zeros.** Not probeable yet: `syfala_out_debug0..2` are
+     unconnected. Routing `sd_ch0_ch1_tx` to `syfala_out_debug0` (PmodA JA8) would let you
+     scope it.
+   Don't use `simple-sinewave.dsp`: it hard-codes `SR = 1250000`, so its pitch is wrong at 48 kHz.
+2. **Make the PL clock independent of the Ethernet link:** drive `clk_wiz_sys_clk` from the PS's
+   `FCLK_CLK0` on PYNQ (see commit 6 findings).
+3. **`CONTROLLER_TYPE` is still `PCB1`.** That's harmless now that SW3 is pulled down (software
+   control), but a PYNQ default without a hardware controller would be cleaner.
+4. Cosmetic issues:
    - `expr: syntax error: unexpected argument '0'` during `make` comes from `Makefile:94`
      (`expr $(MULTISAMPLE) \> 0` with `MULTISAMPLE` unset). It's harmless. Set `MULTISAMPLE=0` to
      silence it.
    - The blank lines and offset text in the UART output come from the `\033[2K` escape code and
      `\n` without `\r`.
-6. Leftover from commit 4: `pynqz2_ps7.tcl` has a duplicated block of `PCW_ACT_*` / `CLK*_FREQ`
+   - LD4 colour order (see commit 6 findings).
+5. Leftover from commit 4: `pynqz2_ps7.tcl` has a duplicated block of `PCW_ACT_*` / `CLK*_FREQ`
    keys that could be cleaned up.
 
 ---
@@ -141,3 +194,4 @@ Rebuild `boot.bin` after every bitstream or app change.
 - `.gitignore`
 - `source/arm/codecs/ADAU1761Reg.cpp`
 - `source/arm/baremetal/modules/audio.cpp`
+- `include/syfala/arm/codecs/ADAU1761Reg.h`

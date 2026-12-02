@@ -13,8 +13,10 @@ create_clock -add -name sys_clk_pin -period 8.00 -waveform {0 4} [get_ports { bo
 set_property -dict { PACKAGE_PIN M20   IOSTANDARD LVCMOS33 } [get_ports { switches[0] }]; #IO_L7N_T1_AD2N_35 Sch=sw[0]
 set_property -dict { PACKAGE_PIN M19   IOSTANDARD LVCMOS33 } [get_ports { switches[1] }]; #IO_L7P_T1_AD2P_35 Sch=sw[1]
 # Syfala expects 4 switches, PYNQ only has 2. Map the other 2 to unused RPi pins.
-set_property -dict { PACKAGE_PIN Y18   IOSTANDARD LVCMOS33 } [get_ports { switches[2] }]; # rpio_04
-set_property -dict { PACKAGE_PIN Y19   IOSTANDARD LVCMOS33 } [get_ports { switches[3] }]; # rpio_05
+# PYNQ-Z2 has only 2 slide switches: switches[2]/[3] are unconnected header pins, so pull them
+# down to read 0 (SW2 = on-board codec input, SW3 = software control instead of the SPI controller)
+set_property -dict { PACKAGE_PIN Y18   IOSTANDARD LVCMOS33 PULLDOWN true } [get_ports { switches[2] }]; # rpio_04
+set_property -dict { PACKAGE_PIN Y19   IOSTANDARD LVCMOS33 PULLDOWN true } [get_ports { switches[3] }]; # rpio_05
 
 ##RGB LEDs
 
@@ -85,8 +87,9 @@ set_property -dict { PACKAGE_PIN M18   IOSTANDARD LVCMOS33 } [get_ports { adr1 }
 set_property -dict { PACKAGE_PIN U5    IOSTANDARD LVCMOS33 } [get_ports { internal_codec_mclk }]; #IO_L19N_T3_VREF_13 Sch=au_mclk_r
 set_property -dict { PACKAGE_PIN T9    IOSTANDARD LVCMOS33 } [get_ports { IIC_0_sda_io  }]; #IO_L12P_T1_MRCC_13 Sch=au_sda_r 
 set_property -dict { PACKAGE_PIN U9    IOSTANDARD LVCMOS33 } [get_ports { IIC_0_scl_io  }]; #IO_L17P_T2_13 Sch= au_scl_r 
-set_property -dict { PACKAGE_PIN F17   IOSTANDARD LVCMOS33 } [get_ports { internal_codec_sd_tx }]; #IO_L6N_T0_VREF_35 Sch=au_dout_r
-set_property -dict { PACKAGE_PIN G18   IOSTANDARD LVCMOS33 } [get_ports { internal_codec_sd_rx  }]; #IO_L16N_T2_35 Sch=au_din_r 
+# Directions per PYNQ-Z2 board file: G18 = sdata_out (FPGA -> codec DAC), F17 = sdata_in (codec ADC -> FPGA)
+set_property -dict { PACKAGE_PIN G18   IOSTANDARD LVCMOS33 } [get_ports { internal_codec_sd_tx }]; #IO_L16N_T2_35 Sch=au_din_r
+set_property -dict { PACKAGE_PIN F17   IOSTANDARD LVCMOS33 } [get_ports { internal_codec_sd_rx  }]; #IO_L6N_T0_VREF_35 Sch=au_dout_r
 set_property -dict { PACKAGE_PIN T17   IOSTANDARD LVCMOS33 } [get_ports { internal_codec_ws_tx  }]; #IO_L20P_T3_34 Sch=au_wclk_r
 set_property -dict { PACKAGE_PIN R18   IOSTANDARD LVCMOS33 } [get_ports { internal_codec_bclk }]; #IO_L20N_T3_34 Sch=au_bclk_r
 
