@@ -24,6 +24,8 @@
 #include <syfala/arm/gpio.hpp>
 #include <syfala/arm/uart.hpp>
 #include <syfala/arm/ip.hpp>
+#include <syfala/arm/codecs/ADAU17xx.hpp>
+#include <sleep.h>
 
 using namespace Syfala::ARM;
 
@@ -40,6 +42,17 @@ int main(int argc, char* argv[])
     Audio::initialize();
     DSP::initialize(x);
     DSP::set_arm_ok(&x, true);
+#if SYFALA_BOARD_PYNQ
+    // PYNQ-Z2 (see PYNQ-Z2_PORT_CHANGES.md): the codec was configured above
+    // without MCLK (the I2S clocks only start once arm_ok is set), so
+    // configure it again now that the clocks are running.
+    usleep(10000);
+    if (Audio::Codecs::ADAU1761::initialize(IIC_ADAU1761_BUS, IIC_ADAU1761_SLAVE_ADDR_0) != XST_SUCCESS) {
+        Status::warning("[audio] ADAU1761 re-initialization (after arm_ok) failed");
+    } else {
+        println("[audio] ADAU1761 re-initialized with clocks running");
+    }
+#endif
     Status::ok("[status] Application ready, now running...");
     // main event loop:
     while (true) {

@@ -4,9 +4,10 @@ Goal: add the **TUL PYNQ-Z2** (Zynq-7020, `xc7z020clg400-1`, on-board **ADAU1761
 `BOARD=PYNQ` target in Syfala. Most of the work reuses the **Zybo Z7 (Z10/Z20)** path, because the
 board uses the same Zynq-7000 / Cortex-A9 processing system.
 
-Current status (2026-12-03): **audio works.** `examples/faust/440volume.dsp` plays a 440 Hz tone
-on the HP+MIC jack. Conditions: an Ethernet cable plugged into a live network (see commit 6),
-SW0/SW1 down, and the patched Faust compiler. See commit 7 for the final fix and
+Current status (2026-12-03): **audio out and audio in both work.** `examples/faust/440volume.dsp`
+plays a 440 Hz tone on the HP+MIC jack (commit 7), and `examples/cpp/templates/bypass.cpp`
+passes LINE IN through to HP+MIC (commit 8). Conditions: an Ethernet cable plugged into a live
+network (see commit 6), SW0/SW1 down, and for Faust targets the patched Faust compiler. See
 [Open issues](#open-issues--next-steps) for what's left.
 
 ---
@@ -129,11 +130,11 @@ The `linux/audio.cpp` path has **not** been updated for PYNQ (bare-metal only fo
 
 ---
 
-### 7. (2026-12-03): first audio on PYNQ
+### 7. `9adbeed` (2026-12-03): "First sound out" (first audio on PYNQ)
 
 | File | Change | Why |
 |---|---|---|
-| `source/arm/baremetal/arm.cpp` | Under `#if SYFALA_BOARD_PYNQ`, right after `DSP::set_arm_ok(&dsp, true)`: (1) wait 10 ms, then **re-run `ADAU1761::initialize()`**; (2) wait 100 ms, wait for `control_block` = RELEASE, then **call `control(..., force = true)` again** | **(2) is the fix that brought audio.** Reading the IP's AXI-Lite registers back showed the Faust IP running (`control_block_o_vld = 1`) but holding `arm_control_f = 0x00000000`, while the ARM's own `fControl[0]` was `0x3F800000` (1.0). The volume written by the boot-time forced `control()` never stuck, so the IP multiplied the tone by 0. Re-sending it after `arm_ok` gave `arm_control_f = 0x3F800000` and audible output. **The root cause is not confirmed.** Possibly the PL isn't fully out of reset at that point at boot (its 125 MHz clock comes from the Ethernet PHY). The 100 ms delay matches the timing of the debug build where this was shown to work. **(1) is precautionary:** `i2s_rst = !arm_ok` holds the I2S clock wizard in reset, so the first codec init runs without MCLK. A read-back after the re-init showed every register correct, but it's not proven the re-init is needed. |
+| `source/arm/baremetal/arm.cpp` | Under `#if SYFALA_BOARD_PYNQ`, right after `DSP::set_arm_ok(&dsp, true)`: (1) wait 10 ms, then **re-run `ADAU1761::initialize()`**; (2) wait 100 ms, wait for `control_block` = RELEASE, then **call `control(..., force = true)` again** | **(2) is the fix that brought audio.** Reading the IP's AXI-Lite registers back showed the Faust IP running (`control_block_o_vld = 1`) but holding `arm_control_f = 0x00000000`, while the ARM's own `fControl[0]` was `0x3F800000` (1.0). The volume written by the boot-time forced `control()` never stuck, so the IP multiplied the tone by 0. Re-sending it after `arm_ok` gave `arm_control_f = 0x3F800000` and audible output. **The root cause is not confirmed.** Possibly the PL isn't fully out of reset at that point at boot (its 125 MHz clock comes from the Ethernet PHY). The 100 ms delay matches the timing of the debug build where this was shown to work. **(1):** `i2s_rst = !arm_ok` holds the I2S clock wizard in reset, so the first codec init runs without MCLK. A read-back after the re-init showed every register correct. (Commit 8 confirmed the re-init **is needed**.) |
 | `include/syfala/arm/codecs/ADAU17xx.hpp`, `source/arm/baremetal/modules/audio.cpp` | New `ADAU17xx::regread(bus, codec_addr, reg, &value)`: a single-register I2C read (2-byte sub-address write, then a 1-byte read with a repeated start) | Used during debugging to read back the codec registers. Not called any more, but kept as a helper. |
 | `source/bd/modules/transceiver_i2s.tcl` | **DEBUG:** `i2s_transceiver_0/sd_ch0_ch1_tx` also connected to `syfala_out_debug0` (U19 = **PmodA JA8**) | Lets you scope the I2S data sent to the codec, next to LRCLK on JA7. It showed a flat line before fix (2). Harmless, but remove it when it's no longer needed (that needs a bitstream rebuild). |
 
@@ -144,6 +145,17 @@ Debug results that cleared the rest of the chain (debug build, now removed from 
 - `SW0..3 = 0 0 0 0`, so the switch pull-downs from commit 6 work.
 - The scope on the HP jack showed a click when the amp powered up, then a flat line. JA8 (I2S
   data) was flat too: the FPGA was sending zero samples, which is consistent with volume = 0.
+
+---
+
+### 8. (2026-12-03): C++ targets, audio input works
+
+| File | Change | Why |
+|---|---|---|
+| `source/arm/baremetal/arm_minimal.cpp` | Under `#if SYFALA_BOARD_PYNQ`, right after `DSP::set_arm_ok(&x, true)`: wait 10 ms, then **re-run `ADAU1761::initialize()`** (same as commit 7, item 1). Added the `ADAU17xx.hpp` and `sleep.h` includes. | `arm_minimal.cpp` is the default ARM main for C++ targets, and it didn't have the commit 7 fixes. `examples/cpp/templates/bypass.cpp` was **completely silent** without this, and **works** with it (LINE IN → HP+MIC). This confirms the ADAU1761 must be configured while MCLK is running, so the first init (before `arm_ok`, with the I2S clocks held in reset) doesn't take effect. No control re-send was added: bypass has no control registers, and `arm_minimal.cpp` has no control path. |
+
+The bypass test also validates the **audio input path** end to end: LINE IN → codec AUX inputs
+(R4–R7, 0 dB) → ADC → serial out (R59) → F17 → I2S transceiver → IP → G18 → DAC → HP.
 
 ---
 
@@ -168,18 +180,24 @@ Rebuild `boot.bin` after every bitstream or app change.
 
 ## Open issues / next steps
 
-> **Caveat for C++ targets (`TARGET_TYPE=cpp`):** the commit 7 ARM fixes (ADAU1761 re-init and
-> control re-send after `arm_ok`) live only in `source/arm/baremetal/arm.cpp`, which is used **only
-> by Faust builds**. C++ builds use `source/arm/baremetal/arm_minimal.cpp` by default, or an
-> example's own ARM file passed with `--arm-target` (e.g. `examples/cpp/templates/delay-arm.cpp`).
-> Both still configure the codec and write IP registers (control values, DDR `mem_zone`
-> addresses) **before** `arm_ok`, so they can hit the same problems. If a C++ example is silent
-> or misbehaves on PYNQ, suspect this first. The likely fix is to add the same
-> `#if SYFALA_BOARD_PYNQ` block after `DSP::set_arm_ok()` in that ARM main.
+> **Caveat for C++ targets (`TARGET_TYPE=cpp`):** the PYNQ fixes after `arm_ok` are only in
+> some ARM mains:
+>
+> | ARM main | Codec re-init | Control re-send |
+> |---|---|---|
+> | `arm.cpp` (Faust targets) | yes (commit 7) | yes (commit 7) |
+> | `arm_minimal.cpp` (default for C++ targets) | yes (commit 8) | n/a (no control path) |
+> | Example ARM files passed with `--arm-target` (e.g. `examples/cpp/templates/delay-arm.cpp`, `gain-control-arm.cpp`) | **no** | **no** |
+>
+> Example ARM files still configure the codec and write IP registers (control values, DDR
+> `mem_zone` addresses) **before** `arm_ok`. Without the codec re-init they will be **silent**
+> (confirmed with bypass in commit 8). They may also lose their boot-time register writes
+> (commit 7). Fix: add the same `#if SYFALA_BOARD_PYNQ` block after `DSP::set_arm_ok()`, and
+> re-send any IP registers written before it.
 >
 > Suggested C++ test order (each is a full rebuild; Ethernet cable in, SW0/SW1 down):
-> 1. `examples/cpp/templates/bypass.cpp`: LINE IN → HP. First test of the **audio input path**
->    (F17, the SW2 input mux, codec ADC routing). No control registers involved.
+> 1. ✅ `examples/cpp/templates/bypass.cpp`: LINE IN → HP. **Works** (commit 8). This validated the
+>    audio input path.
 > 2. `examples/cpp/templates/gain.cpp`: the same path with processing in the IP.
 > 3. `examples/cpp/templates/delay-hls.cpp` + `--arm-target examples/cpp/templates/delay-arm.cpp`:
 >    first test of **DDR memory** over HP0. `mem_zone` is written before `arm_ok` (see above).
@@ -194,8 +212,10 @@ Rebuild `boot.bin` after every bitstream or app change.
 2. **Make the PL clock independent of the Ethernet link:** drive `clk_wiz_sys_clk` from the PS's
    `FCLK_CLK0` on PYNQ (see commit 6 findings). Until then, keep an Ethernet cable plugged into a
    live network.
-3. **Check whether the ADAU1761 re-init after `arm_ok` is needed** (commit 7, item 1). Remove it
-   and test. Also remove the JA8 debug probe at the next bitstream rebuild.
+3. **Remove the JA8 debug probe** (`transceiver_i2s.tcl`, commit 7) at the next bitstream rebuild.
+   (The ADAU1761 re-init after `arm_ok` turned out to be necessary; see commit 8.) A cleaner
+   long-term fix would be to configure the codec once the clocks run in `Audio::initialize()`
+   itself, instead of patching every ARM main.
 4. **`CONTROLLER_TYPE` is still `PCB1`.** That's harmless now that SW3 is pulled down (software
    control), but a PYNQ default without a hardware controller would be cleaner.
 5. Cosmetic issues:
@@ -226,3 +246,4 @@ Rebuild `boot.bin` after every bitstream or app change.
 - `include/syfala/arm/codecs/ADAU1761Reg.h`
 - `include/syfala/arm/codecs/ADAU17xx.hpp`
 - `source/arm/baremetal/arm.cpp`
+- `source/arm/baremetal/arm_minimal.cpp`
