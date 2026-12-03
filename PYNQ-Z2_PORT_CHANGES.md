@@ -168,6 +168,25 @@ Rebuild `boot.bin` after every bitstream or app change.
 
 ## Open issues / next steps
 
+> **Caveat for C++ targets (`TARGET_TYPE=cpp`):** the commit 7 ARM fixes (ADAU1761 re-init and
+> control re-send after `arm_ok`) live only in `source/arm/baremetal/arm.cpp`, which is used **only
+> by Faust builds**. C++ builds use `source/arm/baremetal/arm_minimal.cpp` by default, or an
+> example's own ARM file passed with `--arm-target` (e.g. `examples/cpp/templates/delay-arm.cpp`).
+> Both still configure the codec and write IP registers (control values, DDR `mem_zone`
+> addresses) **before** `arm_ok`, so they can hit the same problems. If a C++ example is silent
+> or misbehaves on PYNQ, suspect this first. The likely fix is to add the same
+> `#if SYFALA_BOARD_PYNQ` block after `DSP::set_arm_ok()` in that ARM main.
+>
+> Suggested C++ test order (each is a full rebuild; Ethernet cable in, SW0/SW1 down):
+> 1. `examples/cpp/templates/bypass.cpp`: LINE IN → HP. First test of the **audio input path**
+>    (F17, the SW2 input mux, codec ADC routing). No control registers involved.
+> 2. `examples/cpp/templates/gain.cpp`: the same path with processing in the IP.
+> 3. `examples/cpp/templates/delay-hls.cpp` + `--arm-target examples/cpp/templates/delay-arm.cpp`:
+>    first test of **DDR memory** over HP0. `mem_zone` is written before `arm_ok` (see above).
+> 4. `examples/cpp/fir/fir.cpp`: heavier compute load (timing and resources on the 7020).
+>
+> Skip `osc-synth`: its ARM side uses OSC (`lo_server`) and signals, so it's Linux-only.
+
 1. **Find the root cause of the lost boot-time control write** (commit 7). The re-send after
    `arm_ok` works around it. Worth checking whether it goes away once the PL clock no longer
    depends on the Ethernet PHY (item 2). Don't use `simple-sinewave.dsp` for tests: it hard-codes
