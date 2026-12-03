@@ -85,7 +85,7 @@ The `linux/audio.cpp` path has **not** been updated for PYNQ (bare-metal only fo
 
 ---
 
-### 6. (this commit, 2026-12-02): data pins, headphone enable, floating switches
+### 6. (2026-12-02): data pins, headphone enable, floating switches
 
 | File | Change | Why |
 |---|---|---|
@@ -129,7 +129,7 @@ The `linux/audio.cpp` path has **not** been updated for PYNQ (bare-metal only fo
 
 ---
 
-### 7. (next commit, 2026-12-03): first audio on PYNQ
+### 7. (2026-12-03): first audio on PYNQ
 
 | File | Change | Why |
 |---|---|---|
