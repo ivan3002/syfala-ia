@@ -211,6 +211,29 @@ int Audio::Codecs::ADAU17xx::regwrite(int bus,
     return Audio::regwrite(regAddr,sizeof(regAddr),value,sizeof(value),codec_addr & 0xff,bus);
 }
 
+int Audio::Codecs::ADAU17xx::regread(int bus,
+                   unsigned long codec_addr,
+                   unsigned int reg_addr,
+                   uint8_t* value) {
+    uint8_t regAddr[2];
+    regAddr[0] = (reg_addr >> 8) & 0xff;
+    regAddr[1] = reg_addr & 0xff;
+    // Write the register sub-address, then read 1 byte with a repeated
+    // start (no STOP in between), as in Xilinx's XIicPs repeated-start example.
+    XIicPs_SetOptions(&x[bus], XIICPS_REP_START_OPTION);
+    int status = xiicps::master_send_polled(&x[bus], regAddr, sizeof(regAddr), codec_addr & 0xff);
+    XIicPs_ClearOptions(&x[bus], XIICPS_REP_START_OPTION);
+    if (status != XST_SUCCESS) {
+        return XST_FAILURE;
+    }
+    status = xiicps::master_recv_polled(&x[bus], value, 1, codec_addr & 0xff);
+    if (status != XST_SUCCESS) {
+        return XST_FAILURE;
+    }
+    while (xiicps::bus_is_busy(&x[bus]));
+    return XST_SUCCESS;
+}
+
 /**
  * @brief Writes a 8-bit value to mux, overwrites any other bits.
  * This allows to enable/disable multiple ports at the same time.

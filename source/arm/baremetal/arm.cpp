@@ -29,6 +29,7 @@
 
 #include <syfala/arm/spi.hpp>
 #include <syfala/arm/audio.hpp>
+#include <syfala/arm/codecs/ADAU17xx.hpp>
 #include <syfala/arm/memory.hpp>
 #include <syfala/arm/uart.hpp>
 #include <syfala/arm/faust/control.hpp>
@@ -389,6 +390,31 @@ int main(int argc, char* argv[])
     control(faust, dsp, uart, spi, mem, ctrl_t, true);
     // From this point, we can tell the DSP IP to start processing samples
     DSP::set_arm_ok(&dsp, true);
+#if SYFALA_BOARD_PYNQ
+    // PYNQ-Z2 fixes (see PYNQ-Z2_PORT_CHANGES.md):
+    // 1. The I2S clock wizard (MCLK/BCLK/LRCLK) is held in reset until
+    //    'arm_ok' is set, so Audio::initialize() above configured the ADAU1761
+    //    without MCLK. Configure it again now that the clocks are running.
+    usleep(10000);
+    if (Audio::Codecs::ADAU1761::initialize(IIC_ADAU1761_BUS, IIC_ADAU1761_SLAVE_ADDR_0) != XST_SUCCESS) {
+        Status::warning("[audio] ADAU1761 re-initialization (after arm_ok) failed");
+    } else {
+        println("[audio] ADAU1761 re-initialized with clocks running");
+    }
+    // 2. The control values sent by the forced control() call above never
+    //    reached the Syfala IP on PYNQ: 'arm_control_f' read back as 0, so the
+    //    DSP output was multiplied by 0 (silence). Send them again now that the
+    //    IP is running. The root cause is not confirmed yet (possibly the PL
+    //    still coming out of reset at boot). The ~100 ms delay matches the
+    //    timing of the debug build where this was shown to work.
+    usleep(100000);
+    // control() only writes when the IP has released the control buffers,
+    // so wait for that (the IP holds them for a few cycles per sample).
+    for (int n = 0; n < 1000 && DSP::get_control_block(&dsp) != SYFALA_CONTROL_RELEASE; ++n) {
+        usleep(10);
+    }
+    control(faust, dsp, uart, spi, mem, ctrl_t, true);
+#endif
     Status::ok("[status] Application ready, now running...");
 
 #if (SYFALA_BOARD_GENESYS)

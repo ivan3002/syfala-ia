@@ -160,6 +160,9 @@ switch $::rt::board {
 PYNQ {
     connect "ports" internal_codec_sd_tx "pins" i2s_transceiver_0/sd_ch0_ch1_tx
     connect "ports" internal_codec_sd_rx "pins" i2s_transceiver_0/sd_ch0_ch1_rx
+    # DEBUG (bring-up): mirror the I2S data sent to the codec on
+    # syfala_out_debug0 = U19 = PmodA JA8, to scope it next to LRCLK (JA7)
+    connect "pins" i2s_transceiver_0/sd_ch0_ch1_tx "ports" syfala_out_debug0
 
     # ADAU1761 I2C address pins: both high = address 0x3B (matches ADAU17xx.hpp)
     add_port "adr0" O

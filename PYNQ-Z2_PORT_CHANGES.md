@@ -4,11 +4,10 @@ Goal: add the **TUL PYNQ-Z2** (Zynq-7020, `xc7z020clg400-1`, on-board **ADAU1761
 `BOARD=PYNQ` target in Syfala. Most of the work reuses the **Zybo Z7 (Z10/Z20)** path, because the
 board uses the same Zynq-7000 / Cortex-A9 processing system.
 
-Current status (2026-12-02): the bitstream builds, `boot.bin` boots from SD, the ADAU1761
-initialises over I2C, the I2S clocks run steadily (**with an Ethernet cable plugged into a live
-network**, see commit 6), and the codec's data/headphone/switch issues are fixed. **The headphone
-jack is still silent.** Next step: read back the codec registers (see
-[Open issues](#open-issues--next-steps)).
+Current status (2026-12-03): **audio works.** `examples/faust/440volume.dsp` plays a 440 Hz tone
+on the HP+MIC jack. Conditions: an Ethernet cable plugged into a live network (see commit 6),
+SW0/SW1 down, and the patched Faust compiler. See commit 7 for the final fix and
+[Open issues](#open-issues--next-steps) for what's left.
 
 ---
 
@@ -130,6 +129,24 @@ The `linux/audio.cpp` path has **not** been updated for PYNQ (bare-metal only fo
 
 ---
 
+### 7. (next commit, 2026-12-03): first audio on PYNQ
+
+| File | Change | Why |
+|---|---|---|
+| `source/arm/baremetal/arm.cpp` | Under `#if SYFALA_BOARD_PYNQ`, right after `DSP::set_arm_ok(&dsp, true)`: (1) wait 10 ms, then **re-run `ADAU1761::initialize()`**; (2) wait 100 ms, wait for `control_block` = RELEASE, then **call `control(..., force = true)` again** | **(2) is the fix that brought audio.** Reading the IP's AXI-Lite registers back showed the Faust IP running (`control_block_o_vld = 1`) but holding `arm_control_f = 0x00000000`, while the ARM's own `fControl[0]` was `0x3F800000` (1.0). The volume written by the boot-time forced `control()` never stuck, so the IP multiplied the tone by 0. Re-sending it after `arm_ok` gave `arm_control_f = 0x3F800000` and audible output. **The root cause is not confirmed.** Possibly the PL isn't fully out of reset at that point at boot (its 125 MHz clock comes from the Ethernet PHY). The 100 ms delay matches the timing of the debug build where this was shown to work. **(1) is precautionary:** `i2s_rst = !arm_ok` holds the I2S clock wizard in reset, so the first codec init runs without MCLK. A read-back after the re-init showed every register correct, but it's not proven the re-init is needed. |
+| `include/syfala/arm/codecs/ADAU17xx.hpp`, `source/arm/baremetal/modules/audio.cpp` | New `ADAU17xx::regread(bus, codec_addr, reg, &value)`: a single-register I2C read (2-byte sub-address write, then a 1-byte read with a repeated start) | Used during debugging to read back the codec registers. Not called any more, but kept as a helper. |
+| `source/bd/modules/transceiver_i2s.tcl` | **DEBUG:** `i2s_transceiver_0/sd_ch0_ch1_tx` also connected to `syfala_out_debug0` (U19 = **PmodA JA8**) | Lets you scope the I2S data sent to the codec, next to LRCLK on JA7. It showed a flat line before fix (2). Harmless, but remove it when it's no longer needed (that needs a bitstream rebuild). |
+
+Debug results that cleared the rest of the chain (debug build, now removed from `arm.cpp`):
+- ADAU1761 register read-back after init: R0, R15–R17, R22, R24, R29, R30, R35, R36, R58, R64,
+  R65 and R66 **all matched** the written values.
+- The IO report confirms MCLK (U5), BCLK (R18), LRCLK (T17) and data (G18) are driven outputs.
+- `SW0..3 = 0 0 0 0`, so the switch pull-downs from commit 6 work.
+- The scope on the HP jack showed a click when the amp powered up, then a flat line. JA8 (I2S
+  data) was flat too: the FPGA was sending zero samples, which is consistent with volume = 0.
+
+---
+
 ## Building and booting from SD
 
 1. Build everything as usual, then package the boot image:
@@ -151,32 +168,25 @@ Rebuild `boot.bin` after every bitstream or app change.
 
 ## Open issues / next steps
 
-1. **Still silent on the HP jack** with `examples/faust/440volume.dsp` (a 440 Hz tone, no input
-   needed), even with the clocks stable, SW0/SW1 down and the commit 6 fixes in. Remaining
-   suspects:
-   - **The codec registers may not actually be applied.** Syfala holds the I2S clock wizard (and
-     so MCLK) in reset until the ARM sets `arm_ok`, and `Audio::initialize()` runs *before*
-     that. The ADAU1761 only applies most registers while its core clock (MCLK) is running, but
-     it still ACKs on I2C. Next step: fix `println`, read back the key ADAU1761 registers before
-     and after `arm_ok`, and re-run the codec init after `arm_ok`.
-   - **The volume control reaching the FPGA could be 0.** Print the value sent
-     (`0x3F800000` = 1.0).
-   - **The FPGA may be outputting zeros.** Not probeable yet: `syfala_out_debug0..2` are
-     unconnected. Routing `sd_ch0_ch1_tx` to `syfala_out_debug0` (PmodA JA8) would let you
-     scope it.
-   Don't use `simple-sinewave.dsp`: it hard-codes `SR = 1250000`, so its pitch is wrong at 48 kHz.
+1. **Find the root cause of the lost boot-time control write** (commit 7). The re-send after
+   `arm_ok` works around it. Worth checking whether it goes away once the PL clock no longer
+   depends on the Ethernet PHY (item 2). Don't use `simple-sinewave.dsp` for tests: it hard-codes
+   `SR = 1250000`, so its pitch is wrong at 48 kHz.
 2. **Make the PL clock independent of the Ethernet link:** drive `clk_wiz_sys_clk` from the PS's
-   `FCLK_CLK0` on PYNQ (see commit 6 findings).
-3. **`CONTROLLER_TYPE` is still `PCB1`.** That's harmless now that SW3 is pulled down (software
+   `FCLK_CLK0` on PYNQ (see commit 6 findings). Until then, keep an Ethernet cable plugged into a
+   live network.
+3. **Check whether the ADAU1761 re-init after `arm_ok` is needed** (commit 7, item 1). Remove it
+   and test. Also remove the JA8 debug probe at the next bitstream rebuild.
+4. **`CONTROLLER_TYPE` is still `PCB1`.** That's harmless now that SW3 is pulled down (software
    control), but a PYNQ default without a hardware controller would be cleaner.
-4. Cosmetic issues:
+5. Cosmetic issues:
    - `expr: syntax error: unexpected argument '0'` during `make` comes from `Makefile:94`
      (`expr $(MULTISAMPLE) \> 0` with `MULTISAMPLE` unset). It's harmless. Set `MULTISAMPLE=0` to
      silence it.
    - The blank lines and offset text in the UART output come from the `\033[2K` escape code and
      `\n` without `\r`.
    - LD4 colour order (see commit 6 findings).
-5. Leftover from commit 4: `pynqz2_ps7.tcl` has a duplicated block of `PCW_ACT_*` / `CLK*_FREQ`
+6. Leftover from commit 4: `pynqz2_ps7.tcl` has a duplicated block of `PCW_ACT_*` / `CLK*_FREQ`
    keys that could be cleaned up.
 
 ---
@@ -195,3 +205,5 @@ Rebuild `boot.bin` after every bitstream or app change.
 - `source/arm/codecs/ADAU1761Reg.cpp`
 - `source/arm/baremetal/modules/audio.cpp`
 - `include/syfala/arm/codecs/ADAU1761Reg.h`
+- `include/syfala/arm/codecs/ADAU17xx.hpp`
+- `source/arm/baremetal/arm.cpp`

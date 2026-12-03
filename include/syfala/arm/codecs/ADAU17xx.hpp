@@ -38,6 +38,13 @@ namespace Syfala::ARM::Audio::Codecs::ADAU17xx {
 extern int regwrite(int busno, unsigned long codec_addr,
                     unsigned int addr, unsigned int data,
                     unsigned int offset);
+
+/*
+ * @brief regread ADAU17xx codecs single register read (16-bit register
+ * address, 8-bit value). Bare-metal only (baremetal/audio.cpp).
+ */
+extern int regread(int busno, unsigned long codec_addr,
+                   unsigned int addr, uint8_t* value);
 }
 
 /**
